@@ -11,6 +11,9 @@ import org.godotengine.godot.plugin.GodotPlugin;
 import org.godotengine.godot.plugin.UsedByGodot;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
@@ -124,6 +127,122 @@ public class AXIONPhpRuntime extends GodotPlugin {
             else c.startService(i);
         } catch (RuntimeException e) {
             Log.w(TAG, "Service latar tidak bisa diubah", e);
+        }
+    }
+
+    // ---------- htdocs di Android/data/<paket>/htdocs ----------
+    // Letaknya di luar files/, jadi FileAccess Godot tidak bisa dipakai (Android 11+).
+
+    /** Menyiapkan folder htdocs publik; "" bila tidak bisa ditulisi. */
+    @UsedByGodot
+    public String prepareHtdocs() {
+        File files = context().getExternalFilesDir(null);
+        if (files == null) return "";
+        File dir = new File(files.getParentFile(), "htdocs");
+        if (!dir.isDirectory() && !dir.mkdirs()) return "";
+        try {
+            File uji = File.createTempFile(".axion", ".tmp", dir);
+            uji.delete();
+        } catch (IOException e) {
+            Log.e(TAG, "htdocs tidak bisa ditulisi", e);
+            return "";
+        }
+        migrate(dir);
+        return dir.getAbsolutePath();
+    }
+
+    /** Sekali saja: salin file htdocs lama (penyimpanan internal) tanpa menimpa. */
+    private void migrate(File dir) {
+        File tanda = new File(context().getFilesDir(), ".htdocs_dipindah");
+        File lama = new File(context().getFilesDir(), "htdocs");
+        if (tanda.exists()) return;
+        try {
+            if (lama.isDirectory()) copyMissing(lama, dir);
+            tanda.createNewFile();
+        } catch (IOException e) {
+            Log.e(TAG, "Gagal memindahkan htdocs lama", e);
+        }
+    }
+
+    private static void copyMissing(File from, File to) throws IOException {
+        if (from.isDirectory()) {
+            if (!to.isDirectory() && !to.mkdirs()) throw new IOException("mkdir " + to);
+            File[] isi = from.listFiles();
+            if (isi != null) for (File f : isi) copyMissing(f, new File(to, f.getName()));
+        } else if (!to.exists()) {
+            try (FileOutputStream out = new FileOutputStream(to)) {
+                out.write(readAll(from));
+            }
+        }
+    }
+
+    private static byte[] readAll(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bytes.write(buf, 0, n);
+            return bytes.toByteArray();
+        }
+    }
+
+    /** Semua file (termasuk di subfolder) sebagai path relatif. */
+    @UsedByGodot
+    public String[] listFiles(String root) {
+        List<String> hasil = new ArrayList<>();
+        collect(new File(root), "", 0, hasil);
+        Collections.sort(hasil);
+        return hasil.toArray(new String[0]);
+    }
+
+    private static void collect(File dir, String prefix, int depth, List<String> hasil) {
+        File[] isi = dir.listFiles();
+        if (isi == null) return;
+        for (File f : isi) {
+            if (hasil.size() >= 500) return;
+            if (f.getName().startsWith(".")) continue;
+            if (!f.isDirectory()) hasil.add(prefix + f.getName());
+            else if (depth < 6) collect(f, prefix + f.getName() + "/", depth + 1, hasil);
+        }
+    }
+
+    @UsedByGodot
+    public boolean fileExists(String path) { return new File(path).isFile(); }
+
+    /** false untuk gambar/file biner atau lebih dari 1 MB: tidak dibuka di editor. */
+    @UsedByGodot
+    public boolean isTextFile(String path) {
+        File f = new File(path);
+        if (f.length() > 1024 * 1024) return false;
+        try {
+            for (byte b : readAll(f)) if (b == 0) return false;
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    @UsedByGodot
+    public String readText(String path) {
+        try {
+            return new String(readAll(new File(path)), "UTF-8");
+        } catch (IOException e) {
+            Log.e(TAG, "Gagal membaca " + path, e);
+            return "";
+        }
+    }
+
+    @UsedByGodot
+    public boolean writeText(String path, String content) {
+        File f = new File(path);
+        File induk = f.getParentFile();
+        if (induk != null && !induk.isDirectory() && !induk.mkdirs()) return false;
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(content.getBytes("UTF-8"));
+            return true;
+        } catch (IOException e) {
+            Log.e(TAG, "Gagal menulis " + path, e);
+            return false;
         }
     }
 

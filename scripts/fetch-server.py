@@ -76,8 +76,9 @@ folders = re.findall(r"/folders/([\w-]+)", text)
 say(f"   Sumber link : {sumber}")
 say(f"   ID folder   : {', '.join(folders) if folders else '(tidak ada)'}")
 data["folder"] = folders
-if not folders:
-    gagal(data, "Tidak ada link FOLDER Google Drive. Isi kolom google_drive_links.")
+berkas_langsung = [] if not text.strip() else re.findall(r"drive\.google\.com/\S*?(?:file/d/|[?&]id=)([\w-]+)", text)
+if not folders and not berkas_langsung:
+    gagal(data, "Tidak ada link Google Drive (file atau folder). Isi kolom link_drive.")
 
 
 def cari_di_paket(data, out):
@@ -103,7 +104,10 @@ def cari_di_paket(data, out):
         say(f"== Memindai zip pembungkus: {d['path']} (id {d['id']})")
         z = tmp / f"{len(data['paket'])}.zip"
         try:
-            got = gdown.download(id=d["id"], output=str(z), quiet=True)
+            if d.get("lokal"):
+                got = shutil.copy(d["lokal"], z)
+            else:
+                got = gdown.download(id=d["id"], output=str(z), quiet=True)
         except Exception as e:  # noqa: BLE001
             say(f"!! Unduh zip pembungkus gagal: {type(e).__name__}: {e}")
             info["hasil"] = f"unduh gagal: {type(e).__name__}"
@@ -213,6 +217,24 @@ for fid in folders:
         seen.append(f.path)
         data["file"].append({"id": f.id, "path": f.path, "nama": name, "cocok": cocok, "alasan": alasan})
 
+# link FILE: diunduh sekali untuk mengetahui nama aslinya
+for n, fid in enumerate(berkas_langsung):
+    d = out / f"_file{n}"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        hasil = gdown.download(id=fid, output=f"{d}/", quiet=True)
+    except Exception as e:  # noqa: BLE001
+        gagal(data, f"Unduhan file Drive gagal ({type(e).__name__}). Akses harus 'Siapa saja yang memiliki link'.")
+    if not hasil or not Path(hasil).is_file():
+        gagal(data, "File Drive tidak bisa diunduh. Akses harus 'Siapa saja yang memiliki link'.")
+    name = Path(hasil).name
+    cocok = name.lower().startswith(prefix) and name.lower().endswith(ARCHIVES)
+    if cocok:
+        found.append((fid, name))
+    seen.append(name)
+    data["file"].append({"id": fid, "path": name, "nama": name, "cocok": cocok,
+                         "alasan": "COCOK" if cocok else "link file", "lokal": str(hasil)})
+
 say("")
 say(f"== Isi folder Drive ({len(seen)} file) — kolom 'status' menjelaskan kenapa dipilih / tidak")
 for i, d in enumerate(data["file"], 1):
@@ -273,8 +295,9 @@ else:
     out.mkdir(parents=True, exist_ok=True)
     dest = out / name
     say(f"== Mengunduh: {name} (id {fid})")
+    lokal = next((d["lokal"] for d in data["file"] if d["id"] == fid and d.get("lokal")), None)
     try:
-        hasil = gdown.download(id=fid, output=str(dest), quiet=True)
+        hasil = shutil.move(lokal, dest) if lokal else gdown.download(id=fid, output=str(dest), quiet=True)
     except Exception as e:  # noqa: BLE001
         say(f"!! Unduhan gagal: {type(e).__name__}: {e}")
         say(traceback.format_exc())

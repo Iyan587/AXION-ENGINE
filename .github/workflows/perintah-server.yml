@@ -1,0 +1,175 @@
+name: "2. Perintah Server"
+
+# Membuat paket server arm64 (MySQL, PHP, Apache, phpMyAdmin) dari sumber di Google Drive.
+# Hasil: cabang "hasil-kompilasi". Di HP: bash perintah-server.sh paket
+# Tanpa workflow ini pun server bisa jalan: bash perintah-server.sh (MariaDB resmi Termux).
+on:
+  workflow_dispatch:
+    inputs:
+      link_drive:
+        description: "Link Drive sumber server: FILE zip gabungan atau FOLDER"
+        type: string
+        default: "https://drive.google.com/drive/folders/18PN8tdtY1BCrfa1GhM4xuQ5nsJN7ABID"
+      paksa:
+        description: "Bangun ulang semua walau sumber tidak berubah"
+        type: boolean
+        default: false
+
+concurrency:
+  group: perintah-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPRESS: "1"
+
+jobs:
+  server:
+    name: server ${{ matrix.nama }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nama: php, awalan: php-src, runner: ubuntu-24.04-arm }
+          - { nama: httpd, awalan: httpd, runner: ubuntu-24.04-arm }
+          - { nama: mysql, awalan: mysql-server, runner: ubuntu-24.04-arm }
+          - { nama: phpmyadmin, awalan: phpmyadmin, runner: ubuntu-latest }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v7
+      - name: Kosongkan disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Unduh sumber dari Google Drive
+        id: sumber
+        env:
+          DRIVE_LINKS: ${{ inputs.link_drive }}
+          PAKSA: ${{ inputs.paksa }}
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q gdown==6.5.2
+          file=$(/tmp/venv/bin/python scripts/fetch-server.py "${{ matrix.awalan }}" dl-server | tail -n1)
+          test -s "$file"
+          ID="$(sha256sum "$file" | cut -d' ' -f1)-$(sha256sum scripts/build-server.sh | cut -c1-12)"
+          skip=false
+          if [ "$PAKSA" != "true" ] \
+             && gh release download "komponen-${{ matrix.nama }}" -p source-id.txt -O /tmp/lama.txt 2>/dev/null \
+             && [ "$(cat /tmp/lama.txt)" = "$ID" ]; then skip=true; fi
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.nama }}: $(basename "$file"). Lewati build: $skip" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pasang alat kompilasi
+        if: steps.sumber.outputs.skip != 'true'
+        run: |
+          sudo apt-get update -qq
+          case "${{ matrix.nama }}" in
+            php) P="autoconf bison re2c libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype-dev libicu-dev zlib1g-dev libsodium-dev" ;;
+            httpd) P="autoconf libtool libtool-bin libapr1-dev libaprutil1-dev libpcre2-dev libssl-dev zlib1g-dev" ;;
+            mysql) P="cmake ninja-build bison libssl-dev libncurses-dev libtirpc-dev rpcsvc-proto libudev-dev libldap2-dev libsasl2-dev libaio-dev libnuma-dev libcurl4-openssl-dev libfido2-dev" ;;
+            phpmyadmin) P="gettext" ;;
+          esac
+          sudo apt-get install -y -qq $P ccache pkg-config zstd
+          if [ "${{ matrix.nama }}" = mysql ]; then
+            sudo fallocate -l 4G /swap-axion && sudo chmod 600 /swap-axion && sudo mkswap /swap-axion && sudo swapon /swap-axion || true
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.sumber.outputs.skip != 'true' && matrix.nama == 'phpmyadmin'
+        with:
+          node-version: 24
+      - name: Ambil cache kompilasi
+        if: steps.sumber.outputs.skip != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-server-${{ matrix.nama }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-server-${{ matrix.nama }}-
+      - name: Kompilasi
+        if: steps.sumber.outputs.skip != 'true'
+        timeout-minutes: 320
+        env:
+          ARSIP: ${{ steps.sumber.outputs.file }}
+        run: |
+          bash scripts/build-server.sh "${{ matrix.nama }}" "$ARSIP"
+      - name: Simpan cache kompilasi (juga saat gagal atau kehabisan waktu)
+        if: always() && steps.sumber.outputs.skip == 'false' && matrix.nama != 'phpmyadmin'
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-server-${{ matrix.nama }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Terbitkan ke Release
+        if: steps.sumber.outputs.skip != 'true'
+        env:
+          SOURCE_ID: ${{ steps.sumber.outputs.id }}
+        run: |
+          TAG=komponen-${{ matrix.nama }}
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "Komponen: ${{ matrix.nama }}" --notes "Dikompilasi dari sumber di Google Drive."
+          gh release upload "$TAG" rel/${{ matrix.nama }}.tar.zst rel/deps-${{ matrix.nama }}.txt --clobber
+          # source-id diunggah terakhir, supaya unggahan yang putus tidak dianggap selesai
+          echo "$SOURCE_ID" > rel/source-id.txt
+          gh release upload "$TAG" rel/source-id.txt --clobber
+
+  paket:
+    needs: server
+    # Tetap jalan walau ada yang dilewati atau gagal: dipakai Release terakhir yang berhasil.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # untuk mengirim hasil ke cabang
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Alat kompres
+        run: sudo apt-get install -y pigz zstd
+      - name: Ambil komponen dari Release
+        run: |
+          mkdir -p parts
+          kurang=""
+          for c in php mysql phpmyadmin httpd; do
+            gh release view "komponen-$c" >/dev/null 2>&1 || kurang="$kurang komponen-$c"
+          done
+          if [ -n "$kurang" ]; then
+            echo "::warning::Paket server dilewati, Release tidak ada:$kurang"
+            echo "Paket server **tidak dibuat**. Release tidak ada:$kurang" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for c in php mysql phpmyadmin httpd; do
+            gh release download "komponen-$c" --dir parts --clobber --pattern '*.tar.zst' --pattern 'deps-*.txt'
+          done
+          ls -lh parts
+          echo "LENGKAP=true" >> "$GITHUB_ENV"
+      - name: Gabungkan dan kompres (gzip paralel)
+        if: env.LENGKAP == 'true'
+        run: |
+          mkdir -p server/deps
+          for f in parts/*.tar.zst; do tar -I zstd -xf "$f" -C server; done
+          cp parts/deps-*.txt server/deps/
+          cp scripts/install.sh scripts/start.sh perintah-server.sh server/
+          tar -I 'pigz -6' -cf server-hp-arm64.tar.gz -C server .
+          ls -lh server-hp-arm64.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Kirim hasil ke cabang hasil-kompilasi (isi lama diganti total)
+        if: env.LENGKAP == 'true'
+        run: |
+          mkdir -p hasil
+          cp server-hp-arm64.tar.gz perintah-server.sh hasil/
+          bash scripts/kirim-cabang.sh hasil-kompilasi hasil

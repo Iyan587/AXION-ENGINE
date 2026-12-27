@@ -1,12 +1,12 @@
 extends Control
 
 const APP_TITLE := "AXION Engine"
-const APP_VERSION := "0.3.5"
+const APP_VERSION := "0.3.7"
 const LOCALHOST_NAME := "localhost"
 const LOOPBACK_HOST := "127.0.0.1"
 const LAN_BIND_HOST := "0.0.0.0"
 const DEFAULT_PORT := 8080
-const ROOT_DIR := "user://htdocs"
+const INTERNAL_ROOT := "user://htdocs"
 const STARTER_FILE := "index.php"
 const USER_SETTINGS_PATH := "user://axion_settings.cfg"
 
@@ -28,6 +28,11 @@ var server_starting := false
 var auto_start_enabled := true
 var lan_access_enabled := true
 var selected_file := "index.php"
+var root_dir := INTERNAL_ROOT
+var bridge: Object = null  # plugin Android, dipakai bila htdocs publik siap
+var sql_state_label: Label
+var pma_state_label: Label
+var loaded_text := ""  # isi editor saat dimuat, untuk tahu apakah diubah
 var file_names: Array[String] = []
 var log_messages: Array[String] = []
 var active_page := "Overview"
@@ -69,11 +74,13 @@ func _ready() -> void:
 	compact_layout = _is_compact_view()
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
 	_build_interface()
+	_setup_root_dir()
 	_ensure_project_folder()
 	_refresh_files()
+	_start_file_watcher()
 	_load_file(STARTER_FILE)
 	_log("AXION Engine UI siap.")
-	_log("Document root: " + ProjectSettings.globalize_path(ROOT_DIR))
+	_log("Document root: " + ProjectSettings.globalize_path(root_dir))
 	if OS.get_name() == "Android":
 		_log("Offline workspace aktif: antarmuka, editor, dan htdocs tersimpan lokal.")
 		_log("Android: pemeriksaan runtime PHP native akan dilakukan saat auto-start.")
@@ -427,16 +434,17 @@ func _build_overview_page() -> void:
 
 	var modules := _make_card(right_column, "ENGINE MODULES", C_SURFACE, C_LINE, 16)
 	_add_module_row(modules, "PHP", "PHP language runtime", "REQUIRES PHP CLI / ANDROID RUNTIME", C_AMBER)
-	_add_module_row(modules, "SQL", "MySQL database service", "NOT INTEGRATED", C_MUTED)
-	_add_module_row(modules, "PMA", "phpMyAdmin dashboard", "NOT INTEGRATED", C_MUTED)
+	sql_state_label = _add_module_row(modules, "SQL", "MySQL database service", "CHECKING", C_MUTED)
+	pma_state_label = _add_module_row(modules, "PMA", "phpMyAdmin dashboard", "CHECKING", C_MUTED)
+	_refresh_server_status()
 
 	var offline_card := _make_card(right_column, "OFFLINE WORKSPACE", C_SURFACE, C_LINE, 16)
 	offline_status_label = _label("READY  •  LOCAL FILES", 12, C_GREEN)
 	offline_card.add_child(offline_status_label)
-	var offline_note := _label("AXION's interface, editor, basic diagnostics, settings, and htdocs files work without an internet connection. Files stay in this app's local storage.", 10, C_MUTED)
+	var offline_note := _label("AXION's interface, editor, basic diagnostics, settings, and htdocs files work without an internet connection. On Android, htdocs is in Android/data/com.destian.axionengine/htdocs.", 10, C_MUTED)
 	offline_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	offline_card.add_child(offline_note)
-	var php_offline_note := _label("Running PHP offline on Android still requires the PHP ARM runtime and native bridge to be bundled into the APK. Those components are not included yet.", 9, C_AMBER)
+	var php_offline_note := _label("Uninstalling AXION also deletes htdocs. Keep a backup of your project.", 9, C_AMBER)
 	php_offline_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	offline_card.add_child(php_offline_note)
 
@@ -451,7 +459,7 @@ func _build_files_page() -> void:
 	page_content.add_child(_label("Project files", 22, C_TEXT))
 	page_content.add_child(_label("Manage the files inside your htdocs folder.", 11, C_MUTED))
 	var file_card := _make_card(page_content, "HTDOCS DIRECTORY", C_SURFACE, C_LINE, 16)
-	var path := _label(ProjectSettings.globalize_path(ROOT_DIR), 9, C_CYAN)
+	var path := _label(ProjectSettings.globalize_path(root_dir), 9, C_CYAN)
 	path.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	file_card.add_child(path)
 	var create_row := _make_adaptive_box(file_card, 8)
@@ -482,7 +490,7 @@ func _build_files_page() -> void:
 	file_card.add_child(files_list)
 	_refresh_files()
 
-	var note := _label("Select a file to open it in the code editor. AXION keeps project files in its app storage.", 10, C_MUTED)
+	var note := _label("Select a file to open it in the code editor. Files copied into this folder appear here automatically.", 10, C_MUTED)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	file_card.add_child(note)
 
@@ -631,22 +639,16 @@ func _run_diagnostics_all() -> void:
 
 
 func _analyze_php_file(filename: String) -> void:
-	var relative_path := ROOT_DIR + "/" + filename
-	if not FileAccess.file_exists(relative_path):
+	var relative_path := _path(filename)
+	if not _file_exists(filename):
 		_add_diagnostic("ERROR", filename, 0, 0, "File tidak ditemukan.", "Periksa nama file atau muat ulang daftar htdocs.", "FILE_NOT_FOUND")
 		return
-
-	var file := FileAccess.open(relative_path, FileAccess.READ)
-	if file == null:
-		_add_diagnostic("ERROR", filename, 0, 0, "File tidak bisa dibaca. Kode Godot: " + str(FileAccess.get_open_error()), "Periksa izin penyimpanan dan pastikan file tidak sedang dikunci.", "FILE_READ_ERROR")
-		return
-	var source := file.get_as_text()
-	file.close()
+	var source := _read_file(filename)
 
 	if OS.get_name() == "Android" and Engine.has_singleton("AXIONPhpRuntime"):
-		var bridge = Engine.get_singleton("AXIONPhpRuntime")
-		if bridge.has_method("lintFile"):
-			var native_report = bridge.call("lintFile", ProjectSettings.globalize_path(relative_path))
+		var runtime = Engine.get_singleton("AXIONPhpRuntime")
+		if runtime.has_method("lintFile"):
+			var native_report = runtime.call("lintFile", ProjectSettings.globalize_path(relative_path))
 			if native_report is Dictionary:
 				var native_message := str(native_report.get("message", "PHP lint selesai."))
 				var native_line := int(native_report.get("line", 0))
@@ -906,11 +908,9 @@ func _render_diagnostics() -> void:
 
 
 func _add_source_context(parent: VBoxContainer, filename: String, target_line: int) -> void:
-	var file := FileAccess.open(ROOT_DIR + "/" + filename, FileAccess.READ)
-	if file == null:
+	if not _file_exists(filename):
 		return
-	var lines := file.get_as_text().split("\n")
-	file.close()
+	var lines := _read_file(filename).split("\n")
 	var preview := _make_card(parent, "SOURCE CONTEXT", Color("#091321"), C_LINE, 10)
 	var first_line := maxi(0, target_line - 3)
 	var last_line := mini(lines.size() - 1, target_line + 1)
@@ -1004,7 +1004,7 @@ func _make_metric(parent: HBoxContainer, title: String, value: String, accent: C
 	return value_label
 
 
-func _add_module_row(parent: VBoxContainer, code: String, description: String, state: String, state_color: Color) -> void:
+func _add_module_row(parent: VBoxContainer, code: String, description: String, state: String, state_color: Color) -> Label:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 9)
 	parent.add_child(row)
@@ -1021,10 +1021,40 @@ func _add_module_row(parent: VBoxContainer, code: String, description: String, s
 	details.add_theme_constant_override("separation", 1)
 	row.add_child(details)
 	details.add_child(_label(description, 11, C_TEXT))
-	details.add_child(_label(state, 8, state_color))
+	var state_label := _label(state, 8, state_color)
+	details.add_child(state_label)
 	var divider := HSeparator.new()
 	divider.add_theme_color_override("separator_color", C_LINE)
 	parent.add_child(divider)
+	return state_label
+
+
+# MySQL dan phpMyAdmin berjalan di Termux; di sini hanya dicek apakah portnya terbuka.
+func _port_open(port: int) -> bool:
+	var peer := StreamPeerTCP.new()
+	if peer.connect_to_host("127.0.0.1", port) != OK:
+		return false
+	for attempt in 40:
+		peer.poll()
+		if peer.get_status() != StreamPeerTCP.STATUS_CONNECTING:
+			break
+		OS.delay_msec(5)
+	var opened := peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
+	peer.disconnect_from_host()
+	return opened
+
+
+func _refresh_server_status() -> void:
+	_show_port_state(sql_state_label, 3306, "127.0.0.1:3306")
+	_show_port_state(pma_state_label, 8081, "http://localhost:8081/")
+
+
+func _show_port_state(label: Label, port: int, address: String) -> void:
+	if label == null or not is_instance_valid(label):
+		return
+	var running := _port_open(port)
+	label.text = ("RUNNING  •  " + address) if running else "NOT RUNNING  •  START IT IN TERMUX"
+	label.add_theme_color_override("font_color", C_GREEN if running else C_MUTED)
 
 
 func _label(text_value: String, size: int, color: Color) -> Label:
@@ -1166,42 +1196,95 @@ func _button_feedback(button: Button) -> void:
 	tween.tween_property(button, "scale", Vector2.ONE, 0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
+func _setup_root_dir() -> void:
+	if OS.get_name() != "Android" or not Engine.has_singleton("AXIONPhpRuntime"):
+		return
+	var plugin: Object = Engine.get_singleton("AXIONPhpRuntime")
+	var folder := str(plugin.call("prepareHtdocs"))
+	if folder.is_empty():
+		_log("htdocs di Android/data tidak bisa ditulisi. Hapus folder htdocs di sana lalu buka ulang aplikasi. Sementara memakai penyimpanan internal.")
+		return
+	bridge = plugin
+	root_dir = folder
+
+
+func _path(filename: String) -> String:
+	return root_dir.path_join(filename)
+
+
+func _file_exists(filename: String) -> bool:
+	if bridge != null:
+		return bool(bridge.call("fileExists", _path(filename)))
+	return FileAccess.file_exists(_path(filename))
+
+
+func _read_file(filename: String) -> String:
+	if bridge != null:
+		return str(bridge.call("readText", _path(filename)))
+	return FileAccess.get_file_as_string(_path(filename))
+
+
+func _write_file(filename: String, content: String) -> bool:
+	if bridge != null:
+		return bool(bridge.call("writeText", _path(filename), content))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_path(filename).get_base_dir()))
+	var file := FileAccess.open(_path(filename), FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(content)
+	file.close()
+	return true
+
+
+func _is_text_file(filename: String) -> bool:
+	if bridge != null:
+		return bool(bridge.call("isTextFile", _path(filename)))
+	return not FileAccess.get_file_as_bytes(_path(filename)).has(0)
+
+
+func _list_files() -> Array[String]:
+	var result: Array[String] = []
+	if bridge != null:
+		for entry in bridge.call("listFiles", root_dir):
+			result.append(str(entry))
+	else:
+		_collect_files("", 0, result)
+		result.sort()
+	return result
+
+
+func _collect_files(prefix: String, depth: int, result: Array[String]) -> void:
+	var dir := DirAccess.open(root_dir.path_join(prefix))
+	if dir == null:
+		return
+	for entry in dir.get_files():
+		if not entry.begins_with("."):
+			result.append(prefix + entry)
+	if depth >= 6:
+		return
+	for entry in dir.get_directories():
+		if not entry.begins_with("."):
+			_collect_files(prefix + entry + "/", depth + 1, result)
+
+
 func _ensure_project_folder() -> void:
-	var absolute_dir := ProjectSettings.globalize_path(ROOT_DIR)
-	if not DirAccess.dir_exists_absolute(absolute_dir):
-		var err := DirAccess.make_dir_recursive_absolute(absolute_dir)
+	if bridge == null:
+		var err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(root_dir))
 		if err != OK:
 			_log("Gagal membuat htdocs. Kode: " + str(err))
 			return
-	var starter_path := ROOT_DIR + "/" + STARTER_FILE
-	if not FileAccess.file_exists(starter_path):
-		var file := FileAccess.open(starter_path, FileAccess.WRITE)
-		if file:
-			file.store_string("<?php\necho '<h1>AXION Engine is ready!</h1>';\necho '<p>Your project is running from htdocs.</p>';\n")
-			file.close()
-	var db_path := ROOT_DIR + "/db.php"
-	if not FileAccess.file_exists(db_path):
-		var db_file := FileAccess.open(db_path, FileAccess.WRITE)
-		if db_file:
-			db_file.store_string("<?php\n// Tes koneksi ke MySQL dari server Termux\nmysqli_report(MYSQLI_REPORT_OFF);\n$db = @new mysqli('127.0.0.1', 'root', '', '', 3306);\necho $db->connect_errno\n    ? 'MySQL belum tersambung: ' . htmlspecialchars($db->connect_error)\n    : 'MySQL tersambung: ' . $db->server_info;\n")
-			db_file.close()
+	# file contoh hanya untuk htdocs yang masih kosong, supaya proyek salinan tidak tercampur
+	if not _list_files().is_empty():
+		return
+	_write_file(STARTER_FILE, "<?php\necho '<h1>AXION Engine is ready!</h1>';\necho '<p>Your project is running from htdocs.</p>';\n")
+	_write_file("db.php", "<?php\n// Tes koneksi ke MySQL dari server Termux\nmysqli_report(MYSQLI_REPORT_OFF);\n$db = @new mysqli('127.0.0.1', 'root', '', '', 3306);\necho $db->connect_errno\n    ? 'MySQL belum tersambung: ' . htmlspecialchars($db->connect_error)\n    : 'MySQL tersambung: ' . $db->server_info;\n")
 
 
 func _refresh_files() -> void:
-	file_names.clear()
-	var dir := DirAccess.open(ROOT_DIR)
-	if dir == null:
-		_log("Folder htdocs belum dapat dibuka.")
-		return
-	dir.list_dir_begin()
-	var entry := dir.get_next()
-	while entry != "":
-		if not dir.current_is_dir() and not entry.begins_with("."):
-			file_names.append(entry)
-		entry = dir.get_next()
-	dir.list_dir_end()
-	file_names.sort()
-	if files_list != null and is_instance_valid(files_list):
+	var latest := _list_files()
+	var unchanged := latest == file_names
+	file_names = latest
+	if files_list != null and is_instance_valid(files_list) and (not unchanged or files_list.item_count != file_names.size()):
 		files_list.clear()
 		for file_name in file_names:
 			files_list.add_item("  " + file_name)
@@ -1209,39 +1292,65 @@ func _refresh_files() -> void:
 		file_count_label.text = str(file_names.size())
 
 
+# File yang disalin lewat ZArchiver dll. langsung muncul tanpa membuka ulang aplikasi.
+func _start_file_watcher() -> void:
+	var timer := Timer.new()
+	timer.wait_time = 2.0
+	timer.autostart = true
+	timer.timeout.connect(_on_file_watch)
+	add_child(timer)
+
+
+func _on_file_watch() -> void:
+	if active_page == "Files" or active_page == "Overview":
+		_refresh_files()
+
+
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_APPLICATION_RESUMED and what != NOTIFICATION_APPLICATION_FOCUS_IN:
+		return
+	if not is_node_ready():
+		return
+	_refresh_files()
+	if active_page == "Overview":
+		_refresh_server_status()
+	# muat ulang isi editor hanya bila belum diubah di aplikasi
+	if active_page == "Editor" and editor != null and is_instance_valid(editor) and editor.text == loaded_text:
+		if _file_exists(selected_file) and _read_file(selected_file).replace("\r\n", "\n") != loaded_text.replace("\r\n", "\n"):
+			_load_file(selected_file)
+
+
 func _on_file_selected(index: int) -> void:
 	if index < 0 or index >= file_names.size():
 		return
 	_save_before_switch_if_needed()
-	_load_file(file_names[index])
-	_switch_page("Editor")
+	var picked := file_names[index]
+	_load_file(picked)
+	if selected_file == picked:
+		_switch_page("Editor")
 
 
 func _load_file(filename: String) -> void:
+	var exists := _file_exists(filename)
+	if exists and not _is_text_file(filename):
+		_log("File biner atau lebih dari 1 MB tidak dibuka di editor: " + filename)
+		return
 	selected_file = filename
 	if filename_input != null and is_instance_valid(filename_input):
 		filename_input.text = filename
-	var path := ROOT_DIR + "/" + filename
-	if not FileAccess.file_exists(path):
-		if editor != null and is_instance_valid(editor):
-			editor.text = ""
-		return
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file:
-		if editor != null and is_instance_valid(editor):
-			editor.text = file.get_as_text()
-		file.close()
+	if editor != null and is_instance_valid(editor):
+		editor.text = _read_file(filename) if exists else ""
+		loaded_text = editor.text
 
 
 func _save_before_switch_if_needed() -> void:
 	if selected_file.is_empty() or editor == null or not is_instance_valid(editor):
 		return
-	var path := ROOT_DIR + "/" + selected_file
-	if FileAccess.file_exists(path):
-		var file := FileAccess.open(path, FileAccess.WRITE)
-		if file:
-			file.store_string(editor.text)
-			file.close()
+	# tanpa perubahan tidak ditulis, agar file baru dari luar tidak tertimpa isi lama
+	if editor.text == loaded_text:
+		return
+	if _file_exists(selected_file) and _write_file(selected_file, editor.text):
+		loaded_text = editor.text
 
 
 func _save_selected_file() -> void:
@@ -1251,14 +1360,14 @@ func _save_selected_file() -> void:
 	if not _is_safe_filename(name):
 		_log("Nama file tidak valid. Contoh: index.php")
 		return
-	var path := ROOT_DIR + "/" + name
-	var file := FileAccess.open(path, FileAccess.WRITE)
-	if file == null:
-		_log("Gagal menyimpan file. Kode: " + str(FileAccess.get_open_error()))
+	if _file_exists(name) and not _is_text_file(name):
+		_log("File biner tidak boleh ditimpa dari editor: " + name)
 		return
-	file.store_string(editor.text)
-	file.close()
+	if not _write_file(name, editor.text):
+		_log("Gagal menyimpan file: " + name)
+		return
 	selected_file = name
+	loaded_text = editor.text
 	_refresh_files()
 	_log("[color=#56E0A2]Saved:[/color] " + name)
 
@@ -1270,18 +1379,14 @@ func _new_file() -> void:
 	if not _is_safe_filename(name):
 		_log("Masukkan nama file yang valid, misalnya about.php.")
 		return
-	var path := ROOT_DIR + "/" + name
-	if FileAccess.file_exists(path):
+	if _file_exists(name):
 		_log("File sudah ada: " + name)
 		_load_file(name)
 		_switch_page("Editor")
 		return
-	var file := FileAccess.open(path, FileAccess.WRITE)
-	if file == null:
-		_log("Tidak bisa membuat file. Kode: " + str(FileAccess.get_open_error()))
+	if not _write_file(name, "<?php\n\n"):
+		_log("Tidak bisa membuat file: " + name)
 		return
-	file.store_string("<?php\n\n")
-	file.close()
 	_refresh_files()
 	_load_file(name)
 	_log("File baru dibuat: " + name)
@@ -1300,7 +1405,7 @@ func _reload_editor_file() -> void:
 
 
 func _is_safe_filename(name: String) -> bool:
-	if name.is_empty() or name.contains("/") or name.contains("\\") or name.contains("..") or name.contains(":"):
+	if name.is_empty() or name.begins_with("/") or name.ends_with("/") or name.contains("\\") or name.contains("..") or name.contains(":"):
 		return false
 	return true
 
@@ -1338,7 +1443,7 @@ func _start_server() -> void:
 		return
 	server_starting = true
 	_set_server_starting()
-	var root_path := ProjectSettings.globalize_path(ROOT_DIR)
+	var root_path := ProjectSettings.globalize_path(root_dir)
 	var bind_host := LAN_BIND_HOST if lan_access_enabled else LOOPBACK_HOST
 	if OS.get_name() == "Android":
 		if Engine.has_singleton("AXIONPhpRuntime"):
@@ -1569,7 +1674,12 @@ func _on_lan_access_toggled(enabled: bool) -> void:
 
 
 func _open_project_folder() -> void:
-	OS.shell_open(ProjectSettings.globalize_path(ROOT_DIR))
+	var folder := ProjectSettings.globalize_path(root_dir)
+	if OS.get_name() == "Android":
+		DisplayServer.clipboard_set(folder)
+		_log("Path htdocs disalin: " + folder)
+	else:
+		OS.shell_open(folder)
 
 
 func _clear_log() -> void:
