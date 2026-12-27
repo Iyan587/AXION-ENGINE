@@ -1179,6 +1179,12 @@ func _ensure_project_folder() -> void:
 		if file:
 			file.store_string("<?php\necho '<h1>AXION Engine is ready!</h1>';\necho '<p>Your project is running from htdocs.</p>';\n")
 			file.close()
+	var hello_path := ROOT_DIR + "/hello.php"
+	if not FileAccess.file_exists(hello_path) and FileAccess.file_exists("res://htdocs/hello.php"):
+		var hello_file := FileAccess.open(hello_path, FileAccess.WRITE)
+		if hello_file:
+			hello_file.store_string(FileAccess.get_file_as_string("res://htdocs/hello.php"))
+			hello_file.close()
 	var db_path := ROOT_DIR + "/db.php"
 	if not FileAccess.file_exists(db_path):
 		var db_file := FileAccess.open(db_path, FileAccess.WRITE)
