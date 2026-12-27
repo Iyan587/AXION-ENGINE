@@ -76,6 +76,11 @@ POLA_WARN = re.compile(r"^##\[warning\]|^::warning")
 # Aturan DIAGNOSIS: (id, regex pada baris log, judul, penjelasan, saran).
 # Ditulis berdasarkan kegagalan nyata di workflow ini; tambahkan aturan baru di sini.
 DIAGNOSIS_RULES = [
+    ("kunci-tanda-tangan", r"^::error::(Secrets? .*tanda tangan belum lengkap|Keystore tidak bisa dibuka)|"
+                           r"^##\[error\](Secrets? .*tanda tangan belum lengkap|Keystore tidak bisa dibuka)",
+     "Secrets kunci tanda tangan APK belum diisi atau salah",
+     "Workflow tidak bisa membuka keystore, sehingga APK tidak diekspor.",
+     "Isi ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS di Settings > Secrets and variables > Actions."),
     ("drive-tidak-ada", r"Arsip berawalan '([^']+)' tidak ada di folder Drive",
      "Arsip sumber tidak ditemukan di folder Google Drive",
      "Skrip fetch-server.py membaca isi folder Drive tetapi tidak ada berkas yang namanya diawali awalan yang dicari "
@@ -587,6 +592,8 @@ def gh(path, tulis_ke=None):
         r = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=240)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"{type(e).__name__}: {e}"
+    if r.returncode != 0 and "--allow-escape-sequences" in r.stderr:   # gh baru menolak log berwarna
+        r = subprocess.run(["gh", "api", "--allow-escape-sequences", path], capture_output=True, text=True, timeout=240)
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()[:500]
     return r.stdout, ""
@@ -641,11 +648,17 @@ def mode_gabung(a):
 
     # 1) artifact log-* hasil catat.sh / diag.sh
     if masuk.is_dir():
-        for d in sorted(masuk.iterdir()):
-            if d.is_dir():
-                j = muat_artifact(d)
-                jobs[slug(j.nama)] = j
-                shutil.copytree(d, mentah / d.name, dirs_exist_ok=True)
+        # Bila hanya ADA SATU artifact log-*, download-artifact menaruh isinya langsung di folder ini
+        if (masuk / "langkah.tsv").is_file():
+            diag = sorted(masuk.glob("diag-*.txt"))
+            daftar = [(masuk, "log-" + (diag[0].stem[5:] if diag else "job"))]
+        else:
+            daftar = [(d, d.name) for d in sorted(masuk.iterdir()) if d.is_dir()]
+        for d, nama in daftar:
+            j = muat_artifact(d)
+            j.nama = nama[4:] if nama.startswith("log-") else nama
+            jobs[slug(j.nama)] = j
+            shutil.copytree(d, mentah / nama, dirs_exist_ok=True)
     else:
         catatan.append(f"Folder artifact '{masuk}' tidak ada: tidak ada log per langkah yang bisa digabung.")
 
@@ -653,6 +666,9 @@ def mode_gabung(a):
     resmi = ambil_job_resmi(catatan, mentah / "resmi")
     for kunci, info in resmi.items():
         jb = info["job"]
+        asli = slug(jb["name"].split(" / ")[-1])   # job dari workflow 3 bernama "apk / apk"
+        if kunci not in jobs and asli in jobs and not jobs[asli].url:
+            jobs[kunci] = jobs.pop(asli)
         j = jobs.get(kunci) or jobs.setdefault(kunci, Job(jb["name"]))
         j.nama, j.url = jb["name"], jb.get("html_url", "")
         j.status = jb.get("conclusion") or jb.get("status") or "unknown"
