@@ -4,6 +4,12 @@ name: "2. Kompilasi Komponen (PHP + Gabungan)"
 # 2) Mengunduh sumber PHP, MySQL, Apache, phpMyAdmin dari Google Drive, mengompilasinya
 #    untuk HP arm64 (Ubuntu 24.04), lalu menggabungkannya menjadi paket server. TIDAK membuat APK.
 #
+# v13 — Hasil kompilasi dikirim ke cabang "hasil-kompilasi" (diganti total tiap ada hasil baru),
+#    bukan lagi ke artifact.
+#
+# v12 — PERBAIKAN: "Can't find 'action.yml' ... .github/actions/...". Pencatat log kini ada di
+#    scripts/simpan-log.sh dan scripts/laporan-akhir.sh, tidak perlu folder .github/actions.
+#
 # v11 — TIDAK BERHENTI DI ERROR PERTAMA + ARSIP SIAP UNDUH:
 #    * make -k / ninja -k 0 / patch yang gagal hanya dicatat: satu run = daftar SEMUA error yang bisa ditemukan.
 #    * "terbit" tetap jalan walau build gagal (gagal dengan pesan jelas, bukan dilewati diam-diam).
@@ -84,11 +90,30 @@ jobs:
       - name: Simpan log (laporan + berkas mentah)
         if: always()
         continue-on-error: true
-        uses: ./.github/actions/simpan-log
+        env:
+          NAMA: cek
+          JUDUL: cek
+          STATUS: ${{ job.status }}
+        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+      - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
         with:
-          nama: cek
-          judul: cek
-          status: ${{ job.status }}
+          path: arsip-log/ARSIP-cek-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah folder log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-cek
+          path: laporan-log/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
 
   build:
     needs: cek
@@ -119,16 +144,35 @@ jobs:
         with:
           name: libphp-${{ matrix.abi }}
           path: out/libphp.so
-          retention-days: 3
+          retention-days: 1   # hanya perantara antar job; hasil tetap ada di Release dan cabang hasil-kompilasi
           if-no-files-found: error
       - name: Simpan log (laporan + berkas mentah)
         if: always()
         continue-on-error: true
-        uses: ./.github/actions/simpan-log
+        env:
+          NAMA: build-${{ matrix.abi }}
+          JUDUL: build (${{ matrix.abi }})
+          STATUS: ${{ job.status }}
+        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+      - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
         with:
-          nama: build-${{ matrix.abi }}
-          judul: build (${{ matrix.abi }})
-          status: ${{ job.status }}
+          path: arsip-log/ARSIP-build-${{ matrix.abi }}-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah folder log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-build-${{ matrix.abi }}
+          path: laporan-log/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
 
   terbit:
     needs: [cek, build]
@@ -142,7 +186,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7   # v9: dibutuhkan untuk scripts/catat.sh dan action simpan-log
+      - uses: actions/checkout@v7   # v9: dibutuhkan untuk scripts/catat.sh dan scripts/simpan-log.sh
       - uses: actions/download-artifact@v8
         continue-on-error: true   # v11: tidak ada artifact (semua build gagal) -> ditangani pesan galat di bawah
         with:
@@ -168,11 +212,30 @@ jobs:
       - name: Simpan log (laporan + berkas mentah)
         if: always()
         continue-on-error: true
-        uses: ./.github/actions/simpan-log
+        env:
+          NAMA: terbit
+          JUDUL: terbit
+          STATUS: ${{ job.status }}
+        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+      - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
         with:
-          nama: terbit
-          judul: terbit
-          status: ${{ job.status }}
+          path: arsip-log/ARSIP-terbit-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah folder log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-terbit
+          path: laporan-log/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
 
   server:
     name: server ${{ matrix.nama }}
@@ -254,7 +317,7 @@ jobs:
           source scripts/catat.sh kompilasi-${{ matrix.nama }}
           bash scripts/build-server.sh "${{ matrix.nama }}" "$ARSIP"
       - name: Simpan cache kompilasi (juga saat gagal atau kehabisan waktu)
-        if: always() && steps.sumber.outputs.skip == 'false'
+        if: always() && steps.sumber.outputs.skip == 'false' && matrix.nama != 'phpmyadmin'
         uses: actions/cache/save@v6
         with:
           path: .ccache
@@ -275,11 +338,30 @@ jobs:
       - name: Simpan log (laporan + berkas mentah)
         if: always()
         continue-on-error: true
-        uses: ./.github/actions/simpan-log
+        env:
+          NAMA: server-${{ matrix.nama }}
+          JUDUL: server ${{ matrix.nama }}
+          STATUS: ${{ job.status }}
+        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+      - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
         with:
-          nama: server-${{ matrix.nama }}
-          judul: server ${{ matrix.nama }}
-          status: ${{ job.status }}
+          path: arsip-log/ARSIP-server-${{ matrix.nama }}-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah folder log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-server-${{ matrix.nama }}
+          path: laporan-log/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
 
   paket:
     needs: [terbit, server]
@@ -287,6 +369,8 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write   # untuk mengirim hasil ke cabang
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -322,22 +406,41 @@ jobs:
           cp scripts/install.sh scripts/start.sh server/
           tar -I 'pigz -6' -cf server-hp-arm64.tar.gz -C server .
           ls -lh server-hp-arm64.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - name: Kirim hasil ke cabang hasil-kompilasi (isi lama diganti total)
         if: env.LENGKAP == 'true'
-        with:
-          name: server-hp-arm64
-          path: server-hp-arm64.tar.gz
-          retention-days: 14
-          compression-level: 0
-          if-no-files-found: error
+        run: |
+          source scripts/catat.sh kirim-cabang
+          mkdir -p hasil/libphp
+          cp server-hp-arm64.tar.gz hasil/
+          gh release download komponen-libphp-android --dir hasil/libphp --pattern 'libphp-*.so'
+          bash scripts/kirim-cabang.sh hasil-kompilasi hasil
       - name: Simpan log (laporan + berkas mentah)
         if: always()
         continue-on-error: true
-        uses: ./.github/actions/simpan-log
+        env:
+          NAMA: paket
+          JUDUL: paket
+          STATUS: ${{ job.status }}
+        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+      - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
         with:
-          nama: paket
-          judul: paket
-          status: ${{ job.status }}
+          path: arsip-log/ARSIP-paket-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah folder log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-paket
+          path: laporan-log/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
   # LAPORAN AKHIR (v9): gabungkan semua log jadi SATU laporan yang mudah dibaca.
@@ -354,7 +457,35 @@ jobs:
       actions: read   # perlu untuk mengambil LOG RESMI GitHub tiap job lewat API
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/laporan-akhir
+      - name: Unduh semua artifact log-*
+        uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
-          judul: "Laporan log: ${{ github.workflow }} (#${{ github.run_number }})"
-          token: ${{ github.token }}
+          pattern: log-*
+          path: laporan-log/artefak
+      - name: Susun laporan lengkap
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JUDUL: "Laporan log: ${{ github.workflow }} (#${{ github.run_number }})"
+        run: bash scripts/laporan-akhir.sh "$JUDUL"
+      - name: Unggah SEMUA-LOG (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: arsip-semua/SEMUA-LOG-run${{ github.run_number }}-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah LAPORAN-LOG-LENGKAP
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: LAPORAN-LOG-LENGKAP
+          path: LAPORAN-AKHIR/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn

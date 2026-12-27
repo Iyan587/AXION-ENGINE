@@ -30,8 +30,36 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write   # untuk cabang cadangan hasil-apk
     steps:
       - uses: actions/checkout@v7
+      - name: Siapkan kunci tanda tangan (dari GitHub Secrets)
+        id: kunci
+        continue-on-error: true
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          source scripts/catat.sh siapkan-kunci
+          for v in KS_B64 KS_PASS KS_ALIAS; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Secret tanda tangan belum lengkap. Isi ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS."
+              exit 1
+            fi
+          done
+          KS="$RUNNER_TEMP/destian-release.jks"   # di luar folder repo: tidak ikut log atau artifact
+          (umask 077; printf '%s' "$KS_B64" | base64 -d > "$KS")
+          if ! info=$("$JAVA_HOME_17_X64/bin/keytool" -J-Duser.language=en -list -v -keystore "$KS" -storepass:env KS_PASS -alias "$KS_ALIAS"); then
+            echo "$info"
+            echo "::error::Keystore tidak bisa dibuka. Periksa isi ketiga secret."
+            rm -f "$KS"; exit 1
+          fi
+          sidik=$(printf '%s\n' "$info" | sed -n 's/.*SHA256: *//p' | head -n1)
+          echo "Sidik jari kunci: $sidik" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "KS_FILE=$KS" >> "$GITHUB_ENV"
+          echo "KS_SIDIK=$(printf '%s' "$sidik" | tr -d ':' | tr 'A-F' 'a-f')" >> "$GITHUB_ENV"
       - name: Ambil sumber APK terbaru dari Google Drive
         id: sumber
         continue-on-error: true   # v11: gagal tidak menghentikan langkah berikutnya; hasil akhir dinilai di "Rekap hasil"
@@ -133,44 +161,88 @@ jobs:
         id: ekspor
         continue-on-error: true
         env:
-          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/debug.keystore
-          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
-          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           source scripts/catat.sh ekspor-apk
           # v11: tiap tahap dijalankan walau tahap sebelumnya gagal, supaya SEMUA error terkumpul dalam satu run
           GAGAL=0
           "$HOME/godot" --headless --path axion_engine --import || { echo "::error::Godot --import gagal"; GAGAL=1; }
           "$HOME/godot" --headless --path axion_engine --check-only --script res://scripts/main.gd || { echo "::error::Cek script main.gd gagal"; GAGAL=1; }
-          "$HOME/godot" --headless --path axion_engine --install-android-build-template --export-debug "$PRESET" "$PWD/AXION.apk" || { echo "::error::Ekspor APK gagal"; GAGAL=1; }
+          if [ -s "${KS_FILE:-}" ]; then
+            GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$KS_FILE" "$HOME/godot" --headless --path axion_engine --install-android-build-template --export-release "$PRESET" "$PWD/AXION.apk" || { echo "::error::Ekspor APK gagal"; GAGAL=1; }
+          else
+            echo "::error::Kunci tanda tangan tidak tersedia, APK tidak diekspor"; GAGAL=1
+          fi
           if [ -f AXION.apk ]; then
             unzip -l AXION.apk | grep libphp.so || { echo "::error::libphp.so tidak ada di dalam APK"; GAGAL=1; }
+            # pastikan APK benar-benar ditandatangani dengan kunci dari Secrets
+            sidik_apk=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs AXION.apk | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n1)
+            if [ "$sidik_apk" != "$KS_SIDIK" ]; then
+              echo "::error::Tanda tangan APK tidak cocok dengan kunci"; rm -f AXION.apk; GAGAL=1
+            fi
             echo "AXION.apk: $(du -h AXION.apk | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::error::AXION.apk tidak terbentuk"; GAGAL=1
           fi
+          rm -f "${KS_FILE:-}"
           exit $GAGAL
-      - uses: actions/upload-artifact@v7
+      - name: Unggah APK ke artifact
+        id: unggah
         if: steps.ekspor.outcome == 'success'
+        continue-on-error: true   # kalau gagal (mis. kuota artifact penuh), dipakai cabang cadangan
+        uses: actions/upload-artifact@v7
         with:
-          name: AXION-APK
           path: AXION.apk
+          archive: false          # diunduh langsung sebagai .apk, bukan zip
           retention-days: 14
-          compression-level: 0
           if-no-files-found: error
+      - name: Cadangan, kirim APK ke cabang hasil-apk (hanya bila artifact gagal)
+        id: cadangan
+        if: steps.unggah.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          source scripts/catat.sh apk-ke-cabang
+          mkdir -p hasil-apk
+          cp AXION.apk hasil-apk/
+          bash scripts/kirim-cabang.sh hasil-apk hasil-apk
       - name: Simpan log (laporan + berkas mentah)
         if: always()
         continue-on-error: true
-        uses: ./.github/actions/simpan-log
-        with:
-          nama: apk
-          judul: apk
+        env:
+          NAMA: apk
+          JUDUL: apk
           # langkah continue-on-error tidak mengubah job.status, jadi status dihitung dari hasil langkah
-          status: ${{ contains(join(steps.*.outcome, ','), 'failure') && 'failure' || job.status }}
+          STATUS: ${{ contains(format('{0},{1},{2},{3},{4},{5},{6},{7}', steps.kunci.outcome, steps.sumber.outcome, steps.libphp.outcome, steps.unduh.outcome, steps.sdk.outcome, steps.plugin.outcome, steps.ekspor.outcome, steps.cadangan.outcome), 'failure') && 'failure' || job.status }}
+          SENSOR_1: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SENSOR_2: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+      - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: arsip-log/ARSIP-apk-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah folder log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-apk
+          path: laporan-log/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
       - name: Rekap hasil (job merah bila ada langkah yang gagal)
-        if: ${{ always() && contains(join(steps.*.outcome, ','), 'failure') }}
+        if: ${{ always() && contains(format('{0},{1},{2},{3},{4},{5},{6},{7}', steps.kunci.outcome, steps.sumber.outcome, steps.libphp.outcome, steps.unduh.outcome, steps.sdk.outcome, steps.plugin.outcome, steps.ekspor.outcome, steps.cadangan.outcome), 'failure') }}
         run: |
-          echo "::error::Ada langkah yang gagal (sumber=${{ steps.sumber.outcome }}, libphp=${{ steps.libphp.outcome }}, unduh=${{ steps.unduh.outcome }}, sdk=${{ steps.sdk.outcome }}, plugin=${{ steps.plugin.outcome }}, ekspor=${{ steps.ekspor.outcome }}). Lihat artifact ARSIP-apk-* atau LAPORAN-LOG-LENGKAP."
+          echo "::error::Ada langkah yang gagal (kunci=${{ steps.kunci.outcome }}, sumber=${{ steps.sumber.outcome }}, libphp=${{ steps.libphp.outcome }}, unduh=${{ steps.unduh.outcome }}, sdk=${{ steps.sdk.outcome }}, plugin=${{ steps.plugin.outcome }}, ekspor=${{ steps.ekspor.outcome }}, cadangan=${{ steps.cadangan.outcome }}). Lihat artifact ARSIP-apk-* atau LAPORAN-LOG-LENGKAP."
           exit 1
 
   # ---------------------------------------------------------------------------
@@ -188,7 +260,35 @@ jobs:
       actions: read   # perlu untuk mengambil LOG RESMI GitHub tiap job lewat API
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/laporan-akhir
+      - name: Unduh semua artifact log-*
+        uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
-          judul: "Laporan log: ${{ github.workflow }} (#${{ github.run_number }})"
-          token: ${{ github.token }}
+          pattern: log-*
+          path: laporan-log/artefak
+      - name: Susun laporan lengkap
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JUDUL: "Laporan log: ${{ github.workflow }} (#${{ github.run_number }})"
+        run: bash scripts/laporan-akhir.sh "$JUDUL"
+      - name: Unggah SEMUA-LOG (satu berkas, tanpa zip ganda)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: arsip-semua/SEMUA-LOG-run${{ github.run_number }}-percobaan${{ github.run_attempt }}.tar.gz
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Unggah LAPORAN-LOG-LENGKAP
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: LAPORAN-LOG-LENGKAP
+          path: LAPORAN-AKHIR/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
