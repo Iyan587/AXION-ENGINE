@@ -1,0 +1,70 @@
+name: "3. APK dari Link Drive"
+
+# Cukup tempel link Drive sumber APK. libphp dibuat dulu HANYA jika Release-nya belum ada.
+on:
+  workflow_dispatch:
+    inputs:
+      link_drive:
+        description: "Tempel link Drive sumber APK (folder/zip, akses: siapa saja yang memiliki link)"
+        type: string
+        required: true
+      sekalian_server:
+        description: "Sekalian kompilasi paket server (lama, biasanya tidak perlu)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  periksa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      libphp: ${{ steps.cek.outputs.libphp }}
+    steps:
+      - name: Cek link, kunci tanda tangan, dan libphp
+        id: cek
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LINK: ${{ inputs.link_drive }}
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          case "$LINK" in
+            *https://drive.google.com/*) ;;
+            *) echo "::error::Bukan link Google Drive. Tempel link lengkap yang diawali https://drive.google.com/"; exit 1 ;;
+          esac
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KS_ALIAS" ]; then
+            echo "::error::Secrets kunci tanda tangan belum lengkap. Isi sekali dengan scripts/pasang-kunci.sh"; exit 1
+          fi
+          n=$(gh release view komponen-libphp-android --json assets \
+                -q '[.assets[].name | select(test("^libphp-.*\\.so$"))] | length' 2>/dev/null || echo 0)
+          if [ "$n" = 4 ]; then echo "libphp=true"; else echo "libphp=false"; fi | tee -a "$GITHUB_OUTPUT"
+
+  komponen:
+    needs: periksa
+    if: ${{ needs.periksa.outputs.libphp != 'true' || inputs.sekalian_server }}
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/komponen.yml
+    with:
+      hanya_libphp: ${{ !inputs.sekalian_server }}
+      paksa: ${{ needs.periksa.outputs.libphp != 'true' && !inputs.sekalian_server }}
+      tanpa_laporan: true   # laporan job APK sudah mencakup semua log
+
+  apk:
+    needs: [periksa, komponen]
+    # komponen boleh dilewati; bila gagal, job APK tetap memeriksa sendiri apakah libphp tersedia
+    if: ${{ !cancelled() && needs.periksa.result == 'success' }}
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      google_drive_links: ${{ inputs.link_drive }}
+      wajib_drive: true
+    secrets: inherit

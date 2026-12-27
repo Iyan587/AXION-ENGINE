@@ -112,3 +112,5 @@ if missing:
 print("\n".join(report))
 if os.environ.get("GITHUB_STEP_SUMMARY"):
     open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(report) + "\n")
+if not done and os.environ.get("WAJIB_DRIVE") == "true":
+    sys.exit("::error::Link Drive tidak berisi project.godot atau plugin (atau aksesnya belum publik).")

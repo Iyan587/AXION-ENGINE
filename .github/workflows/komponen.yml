@@ -30,6 +30,20 @@ name: "2. Kompilasi Komponen (PHP + Gabungan)"
 #    menggabungkan semuanya + log resmi GitHub menjadi artifact "LAPORAN-LOG-LENGKAP" (buka LAPORAN.html).
 
 on:
+  workflow_call:
+    inputs:
+      google_drive_links:
+        type: string
+        default: "https://drive.google.com/drive/folders/18PN8tdtY1BCrfa1GhM4xuQ5nsJN7ABID"
+      paksa:
+        type: boolean
+        default: false
+      hanya_libphp:
+        type: boolean
+        default: false
+      tanpa_laporan:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       google_drive_links:
@@ -239,6 +253,7 @@ jobs:
 
   server:
     name: server ${{ matrix.nama }}
+    if: ${{ !inputs.hanya_libphp }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     permissions:
@@ -288,7 +303,7 @@ jobs:
           source scripts/catat.sh pasang-alat-${{ matrix.nama }}
           sudo apt-get update -qq
           case "${{ matrix.nama }}" in
-            php) P="autoconf bison re2c libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype-dev libicu-dev zlib1g-dev" ;;
+            php) P="autoconf bison re2c libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype-dev libicu-dev zlib1g-dev libsodium-dev" ;;
             httpd) P="autoconf libtool libtool-bin libapr1-dev libaprutil1-dev libpcre2-dev libssl-dev zlib1g-dev" ;;
             mysql) P="cmake ninja-build bison libssl-dev libncurses-dev libtirpc-dev rpcsvc-proto libudev-dev libldap2-dev libsasl2-dev libaio-dev libnuma-dev libcurl4-openssl-dev libfido2-dev" ;;
             phpmyadmin) P="gettext" ;;
@@ -366,7 +381,7 @@ jobs:
   paket:
     needs: [terbit, server]
     # Tetap jalan walau ada yang dilewati atau gagal: dipakai Release terakhir yang berhasil.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.hanya_libphp }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -449,7 +464,7 @@ jobs:
   # ---------------------------------------------------------------------------
   laporan:
     needs: [cek, build, terbit, server, paket]
-    if: ${{ always() }}
+    if: ${{ always() && !inputs.tanpa_laporan }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

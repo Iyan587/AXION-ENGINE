@@ -30,7 +30,7 @@ case $NAME in
       --enable-fpm --with-fpm-user=root --with-fpm-group=root \
       --with-mysqli --with-pdo-mysql --with-openssl --with-curl --with-zlib --with-zip \
       --enable-mbstring --enable-bcmath --enable-intl --enable-exif --enable-sockets \
-      --enable-gd --with-jpeg --with-freetype
+      --enable-gd --with-jpeg --with-freetype --with-sodium
     make -k -j"$JOBS"   # -k: lanjut setelah error supaya SEMUA error muncul dalam satu run
     make install INSTALL_ROOT="$STAGE"
     DIR=php
@@ -91,7 +91,7 @@ fi
 {
   echo ca-certificates
   sort -u "$WORK/libs.txt" | while read -r lib; do
-    dpkg -S "*/$(basename "$lib")" 2>/dev/null | grep -v -- '-dev' | head -n1 | cut -d: -f1 || true
+    dpkg -S "*/$(basename "$lib")" 2>/dev/null | grep -v -e '-dev' -e '^diversion ' | head -n1 | cut -d: -f1 || true
   done
 } | sort -u > "$ROOT/rel/deps-$NAME.txt"
 tar -I 'zstd -T0 -10' -cf "$ROOT/rel/$NAME.tar.zst" "$DIR"

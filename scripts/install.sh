@@ -3,7 +3,9 @@
 set -euo pipefail
 cd /opt/server
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates openssl $(cat deps/*.txt | sort -u)
+# Baris "diversion by <paket> from" (keluaran dpkg -S) diubah kembali menjadi nama paketnya
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates openssl \
+  $(sed 's/^diversion by \([^ ]*\) .*$/\1/' deps/*.txt | sort -u)
 
 mkdir -p php/etc www phpmyadmin/tmp
 cat > php/etc/php.ini <<'INI'
@@ -37,10 +39,15 @@ CNF
 
 [ -d data/mysql ] || mysql/bin/mysqld --defaults-file=/opt/server/my.cnf --initialize-insecure
 
+# Login cookie butuh ekstensi sodium. Tanpa sodium: langsung masuk sebagai root (Apache hanya di 127.0.0.1)
+if php/bin/php -n -r 'exit(function_exists("sodium_crypto_secretbox") ? 0 : 1);'; then AUTH=cookie; else AUTH=config; fi
+
 [ -f phpmyadmin/config.inc.php ] || cat > phpmyadmin/config.inc.php <<PHP
 <?php
 \$cfg['blowfish_secret'] = '$(openssl rand -hex 16)';
-\$cfg['Servers'][1]['auth_type'] = 'cookie';
+\$cfg['Servers'][1]['auth_type'] = '$AUTH';
+\$cfg['Servers'][1]['user'] = 'root';
+\$cfg['Servers'][1]['password'] = '';
 \$cfg['Servers'][1]['host'] = 'localhost';
 \$cfg['Servers'][1]['AllowNoPassword'] = true;
 PHP

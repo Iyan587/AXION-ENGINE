@@ -1,6 +1,14 @@
 name: "1. Buat APK AXION"
 
 on:
+  workflow_call:
+    inputs:
+      google_drive_links:
+        type: string
+        default: ""
+      wajib_drive:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       google_drive_links:
@@ -28,6 +36,7 @@ env:
 
 jobs:
   apk:
+    if: ${{ !cancelled() }}   # tetap jalan walau job komponen di workflow 3 dilewati
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -65,6 +74,7 @@ jobs:
         continue-on-error: true   # v11: gagal tidak menghentikan langkah berikutnya; hasil akhir dinilai di "Rekap hasil"
         env:
           DRIVE_LINKS: ${{ inputs.google_drive_links }}
+          WAJIB_DRIVE: ${{ inputs.wajib_drive }}
         run: |
           source scripts/catat.sh ambil-sumber-apk
           if [ -n "${DRIVE_LINKS//[[:space:]]/}" ] || grep -qE '^[[:space:]]*[^#[:space:]]' links-apk.txt 2>/dev/null; then
