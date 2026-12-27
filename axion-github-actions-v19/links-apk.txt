@@ -1,0 +1,6 @@
+# Sumber APK AXION: cukup SATU link (zip atau folder Drive).
+# Yang dikenali: folder berisi project.godot -> axion_engine/, folder plugin (build.gradle + src/main/AndroidManifest.xml) -> plugin/.
+# File dari Drive menimpa file di repo; file repo yang tidak ada di Drive dibiarkan.
+# Akses link harus: "Siapa saja yang memiliki link".
+# Kosongkan (beri # di depan) kalau APK mau dibuild dari isi repo saja.
+https://drive.google.com/drive/folders/1rSJa8vx9PFG1iEgLyJV7jMYnO7MyRVDy

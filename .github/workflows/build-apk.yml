@@ -43,7 +43,7 @@ jobs:
       contents: write   # untuk cabang cadangan hasil-apk
     steps:
       - uses: actions/checkout@v7
-      - name: Siapkan kunci tanda tangan (dari GitHub Secrets)
+      - name: Siapkan kunci tanda tangan (Secrets atau link Drive)
         id: kunci
         continue-on-error: true
         env:
@@ -51,18 +51,33 @@ jobs:
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          exec 3>&1   # jalur ke Actions yang tidak ikut tersalin ke berkas log
           source scripts/catat.sh siapkan-kunci
-          for v in KS_B64 KS_PASS KS_ALIAS; do
-            if [ -z "${!v}" ]; then
-              echo "::error::Secret tanda tangan belum lengkap. Isi ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS."
-              exit 1
-            fi
-          done
-          KS="$RUNNER_TEMP/destian-release.jks"   # di luar folder repo: tidak ikut log atau artifact
-          (umask 077; printf '%s' "$KS_B64" | base64 -d > "$KS")
+          D="$RUNNER_TEMP/kunci"   # di luar folder repo: tidak ikut log atau artifact
+          mkdir -p -m 700 "$D"
+          KS="$D/destian-release.jks"
+          # dibaca langsung dari event supaya link tidak muncul di log
+          LINK_KUNCI=$(jq -r '.inputs.link_kunci // empty' "$GITHUB_EVENT_PATH")
+          if [ -n "$LINK_KUNCI" ]; then
+            python3 -m venv /tmp/venv-kunci
+            /tmp/venv-kunci/bin/pip install -q gdown==6.5.2
+            LINK_KUNCI="$LINK_KUNCI" PATH="/tmp/venv-kunci/bin:$PATH" python3 scripts/ambil-kunci.py "$D"
+            KS_PASS=$(cat "$D/ks.pass")
+            KS_ALIAS=$(cat "$D/ks.alias")
+            echo "::add-mask::$KS_PASS" >&3
+          else
+            for v in KS_B64 KS_PASS KS_ALIAS; do
+              if [ -z "${!v}" ]; then
+                echo "::error::Secret tanda tangan belum lengkap. Isi ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, atau jalankan alur kerja 4."
+                exit 1
+              fi
+            done
+            (umask 077; printf '%s' "$KS_B64" | base64 -d > "$KS"; printf '%s' "$KS_PASS" > "$D/ks.pass"; printf '%s' "$KS_ALIAS" > "$D/ks.alias")
+          fi
+          export KS_PASS
           if ! info=$("$JAVA_HOME_17_X64/bin/keytool" -J-Duser.language=en -list -v -keystore "$KS" -storepass:env KS_PASS -alias "$KS_ALIAS"); then
             echo "$info"
-            echo "::error::Keystore tidak bisa dibuka. Periksa isi ketiga secret."
+            echo "::error::Keystore tidak bisa dibuka. Periksa kunci, sandi, dan alias."
             rm -f "$KS"; exit 1
           fi
           sidik=$(printf '%s\n' "$info" | sed -n 's/.*SHA256: *//p' | head -n1)
@@ -170,11 +185,12 @@ jobs:
       - name: Cek script dan ekspor APK
         id: ekspor
         continue-on-error: true
-        env:
-          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEY_ALIAS }}
-          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           source scripts/catat.sh ekspor-apk
+          if [ -s "${KS_FILE:-}" ]; then
+            export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$(cat "$RUNNER_TEMP/kunci/ks.alias")"
+            export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$(cat "$RUNNER_TEMP/kunci/ks.pass")"
+          fi
           # v11: tiap tahap dijalankan walau tahap sebelumnya gagal, supaya SEMUA error terkumpul dalam satu run
           GAGAL=0
           "$HOME/godot" --headless --path axion_engine --import || { echo "::error::Godot --import gagal"; GAGAL=1; }
@@ -229,7 +245,11 @@ jobs:
           STATUS: ${{ contains(format('{0},{1},{2},{3},{4},{5},{6},{7}', steps.kunci.outcome, steps.sumber.outcome, steps.libphp.outcome, steps.unduh.outcome, steps.sdk.outcome, steps.plugin.outcome, steps.ekspor.outcome, steps.cadangan.outcome), 'failure') && 'failure' || job.status }}
           SENSOR_1: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           SENSOR_2: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+        run: |
+          if [ -s "$RUNNER_TEMP/kunci/ks.pass" ]; then export SENSOR_3="$(cat "$RUNNER_TEMP/kunci/ks.pass")"; fi
+          export SENSOR_4="$(jq -r '.inputs.link_kunci // empty' "$GITHUB_EVENT_PATH" | grep -oE '(/d/|id=)[A-Za-z0-9_-]+' | sed -E 's#^(/d/|id=)##' || true)"
+          bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
+          rm -rf "$RUNNER_TEMP/kunci"
       - name: Unggah ARSIP (satu berkas, tanpa zip ganda)
         if: always()
         continue-on-error: true
