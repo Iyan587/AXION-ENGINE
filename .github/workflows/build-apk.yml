@@ -247,7 +247,7 @@ jobs:
           SENSOR_2: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -s "$RUNNER_TEMP/kunci/ks.pass" ]; then export SENSOR_3="$(cat "$RUNNER_TEMP/kunci/ks.pass")"; fi
-          export SENSOR_4="$(jq -r '.inputs.link_kunci // empty' "$GITHUB_EVENT_PATH" | grep -oE '(/d/|id=)[A-Za-z0-9_-]+' | sed -E 's#^(/d/|id=)##' || true)"
+          export SENSOR_4="$(jq -r '.inputs.link_kunci // empty' "$GITHUB_EVENT_PATH" | grep -oE '(/d/|id=|folders/)[A-Za-z0-9_-]+' | sed -E 's#^(/d/|id=|folders/)##' || true)"
           bash scripts/simpan-log.sh "$NAMA" "$JUDUL" "$STATUS"
           rm -rf "$RUNNER_TEMP/kunci"
       - name: Unggah ARSIP (satu berkas, tanpa zip ganda)

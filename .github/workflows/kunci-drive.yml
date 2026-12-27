@@ -1,12 +1,12 @@
 name: "4. APK + Kunci dari Link Drive"
 
 # Membuat APK tanpa mengisi Secrets: kunci tanda tangan diambil dari zip cadangan di Google Drive.
-# PENTING: setelah run selesai, ubah akses file zip kunci kembali ke "Dibatasi".
+# PENTING: setelah run selesai, ubah akses file/folder kunci kembali ke "Dibatasi".
 on:
   workflow_dispatch:
     inputs:
       link_kunci:
-        description: "Link FILE zip cadangan kunci (akses: siapa saja yang memiliki link)"
+        description: "Link zip cadangan kunci, atau folder yang berisi zip itu (akses: siapa saja yang memiliki link)"
         type: string
         required: true
       link_drive:
