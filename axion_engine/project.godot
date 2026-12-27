@@ -1,0 +1,32 @@
+; AXION Engine - Godot project starter
+; Open with Godot 4.7.2 or newer.
+config_version=5
+
+[application]
+config/icon="res://icon.png"
+config/name="AXION Engine"
+config/description="Responsive offline-first PHP workspace with local file editor and error inspector"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=540
+window/size/window_width_override=960
+window/size/window_height_override=540
+window/handheld/orientation=6
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[rendering]
+textures/vram_compression/import_etc2_astc=true
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+
+[gui]
+theme/default_font_multichannel_signed_distance_field=true
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/axion_php/plugin.cfg")

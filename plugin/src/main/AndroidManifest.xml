@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application>
+        <meta-data
+            android:name="org.godotengine.plugin.v2.AXIONPhpRuntime"
+            android:value="com.destian.axionengine.php.AXIONPhpRuntime" />
+        <service
+            android:name="com.destian.axionengine.php.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local PHP development server" />
+        </service>
+    </application>
+</manifest>

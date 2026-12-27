@@ -1,0 +1,21 @@
+AXION Engine 0.3.5
+Artifact: Godot source project with responsive Android universal APK export preset
+UI: responsive portrait + landscape layout; dynamic navigation columns; adaptive action rows
+Offline UI/file workspace: AVAILABLE (local app-private user:// storage; no cloud/external assets)
+Android offline PHP execution: NOT AVAILABLE until PHP ARM runtime + AXIONPhpRuntime native bridge are bundled
+Local browser URL (when PHP runtime exists): http://localhost:8080/
+LAN access: optional same Wi-Fi; localhost always refers to the current device
+Preset: Android Universal APK (Responsive, API 24+)
+minSdk: 24 (Android 7.0)
+targetSdk: 36 (Android 16 stable baseline)
+ABIs: armeabi-v7a, arm64-v8a, x86, x86_64
+Format: APK
+versionCode: 35
+versionName: 0.3.5
+Compiled APK: NOT INCLUDED / NOT BUILT IN THIS ENVIRONMENT
+PHP runtime/plugin: NOT INCLUDED
+MySQL/phpMyAdmin: NOT INCLUDED
+Android 5.x/6.x: NOT SUPPORTED BY THIS GODOT 4.7 BUILD
+Android 17: NOT DEVICE-TESTED
+
+Important: source project and export configuration only. Godot editor/export templates and Android SDK are required to compile an APK. Runtime behavior must be tested on physical devices.

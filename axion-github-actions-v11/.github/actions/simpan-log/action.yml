@@ -1,0 +1,65 @@
+name: "Simpan log job"
+description: >-
+  Dipanggil di AKHIR setiap job (if: always()). Mengumpulkan diagnostik + config.log/CMakeError.log,
+  menyusun LAPORAN-JOB.html/.md, lalu mengunggah semuanya sebagai artifact "log-<nama>".
+  TIDAK PERNAH menggagalkan job: semua langkah di sini continue-on-error.
+
+inputs:
+  nama:
+    description: "Nama artifact tanpa awalan 'log-' (mis. server-php). Harus sama dengan slug nama job."
+    required: true
+  judul:
+    description: "Nama job untuk judul laporan (mis. 'server php')."
+    required: true
+  status:
+    description: "Isi dengan ${{ job.status }} dari job pemanggil."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Kumpulkan diagnostik (disk, RAM, config.log, CMakeError.log)
+      shell: bash
+      continue-on-error: true
+      env:
+        NAMA: ${{ inputs.nama }}
+      run: bash "$GITHUB_WORKSPACE/scripts/diag.sh" "$NAMA" || true
+
+    - name: Susun LAPORAN-JOB (HTML + Markdown)
+      shell: bash
+      continue-on-error: true
+      env:
+        JUDUL: ${{ inputs.judul }}
+        STATUS: ${{ inputs.status }}
+      run: python3 "$GITHUB_WORKSPACE/scripts/laporan.py" job --nama "$JUDUL" --status "$STATUS" --dir "$GITHUB_WORKSPACE/laporan-log" || true
+
+    - name: Bungkus arsip tunggal (.tar.gz) dari semua log mentah
+      shell: bash
+      continue-on-error: true
+      env:
+        NAMA: ${{ inputs.nama }}
+        PERCOBAAN: ${{ github.run_attempt }}
+      run: |
+        mkdir -p arsip-log
+        # Satu berkas siap unduh: log mentah per langkah + diagnostik + config.log + sumber ber-error
+        tar -czf "arsip-log/ARSIP-${NAMA}-percobaan${PERCOBAAN}.tar.gz" laporan-log || true
+        ls -lh arsip-log || true
+
+    - name: Unggah ARSIP-${{ inputs.nama }} (satu berkas, tanpa zip ganda)
+      uses: actions/upload-artifact@v7
+      continue-on-error: true
+      with:
+        path: arsip-log/ARSIP-${{ inputs.nama }}-percobaan${{ github.run_attempt }}.tar.gz
+        archive: false              # artifact = berkasnya sendiri; nama artifact = nama berkas
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Unggah artifact log-${{ inputs.nama }}
+      uses: actions/upload-artifact@v7
+      continue-on-error: true
+      with:
+        name: log-${{ inputs.nama }}
+        path: laporan-log/
+        retention-days: 14
+        overwrite: true            # jalankan-ulang (re-run) memakai nama yang sama tanpa error 409
+        if-no-files-found: warn

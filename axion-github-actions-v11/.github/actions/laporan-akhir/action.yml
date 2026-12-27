@@ -1,0 +1,67 @@
+name: "Laporan akhir (gabungan semua job)"
+description: >-
+  Dipanggil di job terakhir (if: always()). Mengunduh semua artifact log-*, mengambil LOG RESMI GitHub
+  tiap job lewat API, lalu menulis LAPORAN.html + LAPORAN.md + folder mentah/ dan mengunggahnya sebagai
+  artifact "LAPORAN-LOG-LENGKAP". Juga menambahkan ringkasan di halaman run. TIDAK PERNAH menggagalkan run.
+
+inputs:
+  judul:
+    description: "Judul laporan."
+    required: true
+  token:
+    description: "Isi dengan ${{ github.token }} (butuh 'actions: read' untuk mengambil log resmi)."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Unduh semua artifact log-*
+      uses: actions/download-artifact@v8
+      continue-on-error: true
+      with:
+        pattern: log-*
+        path: laporan-log/artefak
+
+    - name: Susun laporan lengkap
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        JUDUL: ${{ inputs.judul }}
+      run: |
+        mkdir -p laporan-log/artefak
+        python3 "$GITHUB_WORKSPACE/scripts/laporan.py" gabung \
+          --masukan laporan-log/artefak --keluar LAPORAN-AKHIR --judul "$JUDUL" || true
+
+    - name: Bungkus SEMUA log jadi satu arsip (.tar.gz)
+      if: always()
+      shell: bash
+      continue-on-error: true
+      env:
+        NOMOR: ${{ github.run_number }}
+        PERCOBAAN: ${{ github.run_attempt }}
+      run: |
+        mkdir -p arsip-semua
+        tar -czf "arsip-semua/SEMUA-LOG-run${NOMOR}-percobaan${PERCOBAAN}.tar.gz" LAPORAN-AKHIR laporan-log/artefak 2>/dev/null || true
+        ls -lh arsip-semua || true
+
+    - name: Unggah SEMUA-LOG (satu berkas, tanpa zip ganda)
+      uses: actions/upload-artifact@v7
+      if: always()
+      continue-on-error: true
+      with:
+        path: arsip-semua/SEMUA-LOG-run${{ github.run_number }}-percobaan${{ github.run_attempt }}.tar.gz
+        archive: false
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Unggah artifact LAPORAN-LOG-LENGKAP
+      uses: actions/upload-artifact@v7
+      if: always()
+      continue-on-error: true
+      with:
+        name: LAPORAN-LOG-LENGKAP
+        path: LAPORAN-AKHIR/
+        retention-days: 14
+        overwrite: true
+        if-no-files-found: warn

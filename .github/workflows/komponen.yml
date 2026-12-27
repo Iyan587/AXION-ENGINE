@@ -1,0 +1,360 @@
+name: "2. Kompilasi Komponen (PHP + Gabungan)"
+
+# 1) Membangun libphp.so (4 ABI) ke Release "komponen-libphp-android".
+# 2) Mengunduh sumber PHP, MySQL, Apache, phpMyAdmin dari Google Drive, mengompilasinya
+#    untuk HP arm64 (Ubuntu 24.04), lalu menggabungkannya menjadi paket server. TIDAK membuat APK.
+#
+# v11 — TIDAK BERHENTI DI ERROR PERTAMA + ARSIP SIAP UNDUH:
+#    * make -k / ninja -k 0 / patch yang gagal hanya dicatat: satu run = daftar SEMUA error yang bisa ditemukan.
+#    * "terbit" tetap jalan walau build gagal (gagal dengan pesan jelas, bukan dilewati diam-diam).
+#    * Tiap job mengunggah 2 artifact: "log-<job>" (folder log mentah) DAN "ARSIP-<job>-percobaanN.tar.gz"
+#      (satu berkas siap unduh, tanpa zip ganda). Job "laporan" menambah "SEMUA-LOG-runN-percobaanN.tar.gz".
+#    * Sumber .c/.h yang disebut di baris error disalin (versi setelah patch) ke berkas-error/ di dalam arsip.
+#
+# v10 — PERBAIKAN ERROR (dari log run 16 Des 2026):
+#    1) build libphp 4 ABI gagal: "call to undeclared function 'getdtablesize'" (php_fopen_wrapper.c:321, NDK 30,
+#       API 24) -> dipatch di scripts/build-php-android.sh (Perbaikan 3).
+#    2) 4 job server gagal: "Arsip berawalan '...' tidak ada di folder Drive" karena folder Drive hanya berisi satu
+#       zip pembungkus ("Yang Perlu di dikompilasi.zip") -> scripts/fetch-server.py kini memindai isi zip itu.
+#    3) Nilai bawaan google_drive_links sebelumnya memuat folder SUMBER APK (sama dengan links-apk.txt), bukan folder
+#       komponen server; diganti ke folder komponen yang dipakai pada run tersebut.
+#
+# v9 — LOG LENGKAP: tiap job mengunggah artifact "log-<job>" (log mentah per langkah, config.log,
+#    CMakeError.log, isi folder Drive, diagnostik RAM/disk, LAPORAN-JOB.html). Job terakhir "laporan"
+#    menggabungkan semuanya + log resmi GitHub menjadi artifact "LAPORAN-LOG-LENGKAP" (buka LAPORAN.html).
+
+on:
+  workflow_dispatch:
+    inputs:
+      google_drive_links:
+        description: "Link FOLDER Google Drive berisi zip php-src, mysql-server, httpd, phpmyadmin. Kosongkan untuk memakai links-apk.txt."
+        type: string
+        default: "https://drive.google.com/drive/folders/18PN8tdtY1BCrfa1GhM4xuQ5nsJN7ABID"
+      paksa:
+        description: "Bangun ulang semua komponen walau tidak ada perubahan"
+        type: boolean
+        default: false
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPRESS: "1"
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: komponen
+  cancel-in-progress: false
+
+jobs:
+  cek:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      id: ${{ steps.cek.outputs.id }}
+      sha: ${{ steps.cek.outputs.sha }}
+      skip: ${{ steps.cek.outputs.skip }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PAKSA: ${{ inputs.paksa }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cek versi PHP, NDK, dan apakah sudah pernah dibuild
+        id: cek
+        run: |
+          source scripts/catat.sh cek
+          sha=$(git ls-remote https://github.com/php/php-src refs/heads/PHP-8.4 | cut -f1)
+          test -n "$sha" || { echo "::error::Gagal membaca versi PHP-8.4"; exit 1; }
+          ndk=$(basename "$ANDROID_NDK_LATEST_HOME")
+          ID="$sha-$ndk-$(cat scripts/build-php-android.sh .github/workflows/komponen.yml | sha256sum | cut -c1-12)"
+          skip=false
+          if [ "$PAKSA" != "true" ] \
+             && gh release download komponen-libphp-android -p source-id.txt -O /tmp/lama.txt 2>/dev/null \
+             && [ "$(cat /tmp/lama.txt)" = "$ID" ]; then skip=true; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "PHP-8.4 @ $sha, $ndk. Lewati build: $skip" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Simpan log (laporan + berkas mentah)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/simpan-log
+        with:
+          nama: cek
+          judul: cek
+          status: ${{ job.status }}
+
+  build:
+    needs: cek
+    if: needs.cek.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86, x86_64]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache kompilasi (ccache)
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ccache-php-android-${{ matrix.abi }}-${{ github.run_id }}
+          restore-keys: ccache-php-android-${{ matrix.abi }}-
+      - name: Build libphp
+        env:
+          PHP_REF: ${{ needs.cek.outputs.sha }}
+        run: |
+          source scripts/catat.sh libphp-${{ matrix.abi }}
+          sudo apt-get update && sudo apt-get install -y autoconf bison re2c pkg-config ccache
+          bash scripts/build-php-android.sh ${{ matrix.abi }}
+          ccache -s
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libphp-${{ matrix.abi }}
+          path: out/libphp.so
+          retention-days: 3
+          if-no-files-found: error
+      - name: Simpan log (laporan + berkas mentah)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/simpan-log
+        with:
+          nama: build-${{ matrix.abi }}
+          judul: build (${{ matrix.abi }})
+          status: ${{ job.status }}
+
+  terbit:
+    needs: [cek, build]
+    # v11: tetap jalan walau sebagian build gagal, supaya kegagalannya tercatat jelas (bukan "dilewati" diam-diam)
+    if: ${{ !cancelled() && needs.cek.result == 'success' && needs.cek.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7   # v9: dibutuhkan untuk scripts/catat.sh dan action simpan-log
+      - uses: actions/download-artifact@v8
+        continue-on-error: true   # v11: tidak ada artifact (semua build gagal) -> ditangani pesan galat di bawah
+        with:
+          pattern: libphp-*
+          path: out
+      - name: Terbitkan ke Release komponen-libphp-android
+        env:
+          SOURCE_ID: ${{ needs.cek.outputs.id }}
+        run: |
+          source scripts/catat.sh terbit
+          TAG=komponen-libphp-android
+          mkdir -p rel
+          for d in out/libphp-*; do [ -d "$d" ] && cp "$d/libphp.so" "rel/libphp-${d#out/libphp-}.so"; done
+          n=$(ls rel/libphp-*.so 2>/dev/null | wc -l)
+          if [ "$n" -ne 4 ]; then
+            echo "::error::Hanya $n dari 4 ABI libphp yang berhasil dibangun. Release TIDAK diterbitkan (supaya tidak tercampur ABI lama dan baru). Lihat log job 'build (<abi>)' yang merah."
+            exit 1
+          fi
+          echo "$SOURCE_ID" > rel/source-id.txt
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "Komponen: libphp Android" --notes "libphp.so per ABI, dipakai workflow Build APK AXION."
+          gh release upload "$TAG" rel/* --clobber
+      - name: Simpan log (laporan + berkas mentah)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/simpan-log
+        with:
+          nama: terbit
+          judul: terbit
+          status: ${{ job.status }}
+
+  server:
+    name: server ${{ matrix.nama }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nama: php, awalan: php-src, runner: ubuntu-24.04-arm }
+          - { nama: httpd, awalan: httpd, runner: ubuntu-24.04-arm }
+          - { nama: mysql, awalan: mysql-server, runner: ubuntu-24.04-arm }
+          - { nama: phpmyadmin, awalan: phpmyadmin, runner: ubuntu-latest }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v7
+      - name: Kosongkan disk
+        run: |
+          source scripts/catat.sh kosongkan-disk
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Unduh sumber dari Google Drive
+        id: sumber
+        env:
+          DRIVE_LINKS: ${{ inputs.google_drive_links }}
+          PAKSA: ${{ inputs.paksa }}
+        run: |
+          source scripts/catat.sh unduh-sumber-${{ matrix.nama }}
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q gdown==6.5.2
+          file=$(/tmp/venv/bin/python scripts/fetch-server.py "${{ matrix.awalan }}" dl-server | tail -n1)
+          test -s "$file"
+          ID="$(sha256sum "$file" | cut -d' ' -f1)-$(sha256sum scripts/build-server.sh | cut -c1-12)"
+          skip=false
+          if [ "$PAKSA" != "true" ] \
+             && gh release download "komponen-${{ matrix.nama }}" -p source-id.txt -O /tmp/lama.txt 2>/dev/null \
+             && [ "$(cat /tmp/lama.txt)" = "$ID" ]; then skip=true; fi
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.nama }}: $(basename "$file"). Lewati build: $skip" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pasang alat kompilasi
+        if: steps.sumber.outputs.skip != 'true'
+        run: |
+          source scripts/catat.sh pasang-alat-${{ matrix.nama }}
+          sudo apt-get update -qq
+          case "${{ matrix.nama }}" in
+            php) P="autoconf bison re2c libxml2-dev libsqlite3-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev libpng-dev libjpeg-dev libfreetype-dev libicu-dev zlib1g-dev" ;;
+            httpd) P="autoconf libtool libtool-bin libapr1-dev libaprutil1-dev libpcre2-dev libssl-dev zlib1g-dev" ;;
+            mysql) P="cmake ninja-build bison libssl-dev libncurses-dev libtirpc-dev rpcsvc-proto libudev-dev libldap2-dev libsasl2-dev libaio-dev libnuma-dev libcurl4-openssl-dev libfido2-dev" ;;
+            phpmyadmin) P="gettext" ;;
+          esac
+          sudo apt-get install -y -qq $P ccache pkg-config zstd
+          if [ "${{ matrix.nama }}" = mysql ]; then
+            sudo fallocate -l 4G /swap-axion && sudo chmod 600 /swap-axion && sudo mkswap /swap-axion && sudo swapon /swap-axion || true
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.sumber.outputs.skip != 'true' && matrix.nama == 'phpmyadmin'
+        with:
+          node-version: 24
+      - name: Ambil cache kompilasi
+        if: steps.sumber.outputs.skip != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-server-${{ matrix.nama }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-server-${{ matrix.nama }}-
+      - name: Kompilasi
+        if: steps.sumber.outputs.skip != 'true'
+        timeout-minutes: 320
+        env:
+          ARSIP: ${{ steps.sumber.outputs.file }}
+        run: |
+          source scripts/catat.sh kompilasi-${{ matrix.nama }}
+          bash scripts/build-server.sh "${{ matrix.nama }}" "$ARSIP"
+      - name: Simpan cache kompilasi (juga saat gagal atau kehabisan waktu)
+        if: always() && steps.sumber.outputs.skip == 'false'
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-server-${{ matrix.nama }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Terbitkan ke Release
+        if: steps.sumber.outputs.skip != 'true'
+        env:
+          SOURCE_ID: ${{ steps.sumber.outputs.id }}
+        run: |
+          source scripts/catat.sh terbit-${{ matrix.nama }}
+          TAG=komponen-${{ matrix.nama }}
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+            --title "Komponen: ${{ matrix.nama }}" --notes "Dikompilasi dari sumber di Google Drive."
+          gh release upload "$TAG" rel/${{ matrix.nama }}.tar.zst rel/deps-${{ matrix.nama }}.txt --clobber
+          # source-id diunggah terakhir, supaya unggahan yang putus tidak dianggap selesai
+          echo "$SOURCE_ID" > rel/source-id.txt
+          gh release upload "$TAG" rel/source-id.txt --clobber
+      - name: Simpan log (laporan + berkas mentah)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/simpan-log
+        with:
+          nama: server-${{ matrix.nama }}
+          judul: server ${{ matrix.nama }}
+          status: ${{ job.status }}
+
+  paket:
+    needs: [terbit, server]
+    # Tetap jalan walau ada yang dilewati atau gagal: dipakai Release terakhir yang berhasil.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Alat kompres
+        run: sudo apt-get install -y pigz zstd
+      - name: Ambil komponen dari Release
+        run: |
+          source scripts/catat.sh ambil-komponen
+          mkdir -p parts
+          kurang=""
+          for c in php mysql phpmyadmin httpd; do
+            gh release view "komponen-$c" >/dev/null 2>&1 || kurang="$kurang komponen-$c"
+          done
+          if [ -n "$kurang" ]; then
+            echo "::warning::Paket server dilewati, Release tidak ada:$kurang"
+            echo "Paket server **tidak dibuat**. Release tidak ada:$kurang" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for c in php mysql phpmyadmin httpd; do
+            gh release download "komponen-$c" --dir parts --clobber --pattern '*.tar.zst' --pattern 'deps-*.txt'
+          done
+          ls -lh parts
+          echo "LENGKAP=true" >> "$GITHUB_ENV"
+      - name: Gabungkan dan kompres (gzip paralel)
+        if: env.LENGKAP == 'true'
+        run: |
+          source scripts/catat.sh gabung-kompres
+          mkdir -p server/deps
+          for f in parts/*.tar.zst; do tar -I zstd -xf "$f" -C server; done
+          cp parts/deps-*.txt server/deps/
+          cp scripts/install.sh scripts/start.sh server/
+          tar -I 'pigz -6' -cf server-hp-arm64.tar.gz -C server .
+          ls -lh server-hp-arm64.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: env.LENGKAP == 'true'
+        with:
+          name: server-hp-arm64
+          path: server-hp-arm64.tar.gz
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Simpan log (laporan + berkas mentah)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/simpan-log
+        with:
+          nama: paket
+          judul: paket
+          status: ${{ job.status }}
+
+  # ---------------------------------------------------------------------------
+  # LAPORAN AKHIR (v9): gabungkan semua log jadi SATU laporan yang mudah dibaca.
+  # Selalu jalan (always) walau ada job yang gagal/dilewati/dibatalkan.
+  # Unduh: halaman run -> bagian "Artifacts" -> LAPORAN-LOG-LENGKAP -> buka LAPORAN.html
+  # ---------------------------------------------------------------------------
+  laporan:
+    needs: [cek, build, terbit, server, paket]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read   # perlu untuk mengambil LOG RESMI GitHub tiap job lewat API
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/laporan-akhir
+        with:
+          judul: "Laporan log: ${{ github.workflow }} (#${{ github.run_number }})"
+          token: ${{ github.token }}

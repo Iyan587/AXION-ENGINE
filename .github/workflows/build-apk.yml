@@ -1,0 +1,194 @@
+name: "1. Buat APK AXION"
+
+on:
+  workflow_dispatch:
+    inputs:
+      google_drive_links:
+        description: "Link file/folder Google Drive berisi sumber APK (zip atau folder dengan axion_engine dan plugin). Pisahkan beberapa link dengan spasi atau koma. Kosongkan untuk memakai links-apk.txt."
+        type: string
+        default: "https://drive.google.com/drive/folders/1rSJa8vx9PFG1iEgLyJV7jMYnO7MyRVDy"
+  push:
+    paths: ['.github/workflows/build-apk.yml', 'axion_engine/**', 'plugin/**']
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GODOT: 4.7.2
+  GRADLE: 8.11.1
+  PRESET: "Android Universal APK (Responsive, API 24+)"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Ambil sumber APK terbaru dari Google Drive
+        id: sumber
+        continue-on-error: true   # v11: gagal tidak menghentikan langkah berikutnya; hasil akhir dinilai di "Rekap hasil"
+        env:
+          DRIVE_LINKS: ${{ inputs.google_drive_links }}
+        run: |
+          source scripts/catat.sh ambil-sumber-apk
+          if [ -n "${DRIVE_LINKS//[[:space:]]/}" ] || grep -qE '^[[:space:]]*[^#[:space:]]' links-apk.txt 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq unar
+            python3 -m venv /tmp/venv
+            /tmp/venv/bin/pip install -q gdown==6.5.2
+            PATH="/tmp/venv/bin:$PATH" python3 scripts/fetch-apk.py
+          else
+            echo "Tidak ada link Drive (kolom google_drive_links dan links-apk.txt kosong): APK dibuild dari isi repo." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Ambil libphp dari Release
+        id: libphp
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          source scripts/catat.sh ambil-libphp
+          if ! gh release download komponen-libphp-android --dir libs --pattern 'libphp-*.so' --clobber; then
+            echo "::error::libphp belum ada. Jalankan dulu workflow '2. Kompilasi Komponen' sampai job 'terbit' hijau."
+            exit 1
+          fi
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            test -s "libs/libphp-$abi.so" || { echo "::error::libphp-$abi.so tidak ada di Release. Jalankan workflow '2. Kompilasi Komponen' dengan opsi paksa."; exit 1; }
+          done
+          ls -l libs
+      - name: Cache alat (Godot, template Android, Gradle)
+        id: alat
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/godot
+            ~/gradle-${{ env.GRADLE }}
+            ~/.local/share/godot/export_templates
+          key: alat-${{ env.GODOT }}-${{ env.GRADLE }}-v1
+      - name: Cache dependensi Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ env.GODOT }}-${{ hashFiles('plugin/build.gradle', 'axion_engine/export_presets.cfg') }}
+          restore-keys: gradle-${{ env.GODOT }}-
+      - name: Unduh Godot, template Android, Gradle (hanya jika belum ada di cache)
+        id: unduh
+        continue-on-error: true
+        if: steps.alat.outputs.cache-hit != 'true'
+        run: |
+          source scripts/catat.sh unduh-godot-gradle
+          curl -fsSL --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip
+          unzip -q gradle.zip -d "$HOME"
+          base=https://github.com/godotengine/godot/releases/download/$GODOT-stable
+          curl -fsSL --retry 3 -o godot.zip "$base/Godot_v$GODOT-stable_linux.x86_64.zip"
+          curl -fsSL --retry 3 -o templates.tpz "$base/Godot_v$GODOT-stable_export_templates.tpz"
+          unzip -q godot.zip && mv "Godot_v$GODOT-stable_linux.x86_64" "$HOME/godot"
+          unzip -q templates.tpz 'templates/android*' 'templates/version.txt' -d tpl
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+          mv tpl/templates "$HOME/.local/share/godot/export_templates/$GODOT.stable"
+          rm -rf godot.zip templates.tpz gradle.zip tpl
+      - name: Siapkan SDK dan pengaturan
+        id: sdk
+        continue-on-error: true
+        run: |
+          source scripts/catat.sh siapkan-sdk
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          fi
+          mkdir -p "$HOME/.config/godot" "$HOME/.gradle"
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<CFG
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          CFG
+          printf 'org.gradle.caching=true\norg.gradle.parallel=true\n' >> "$HOME/.gradle/gradle.properties"
+      - name: Build plugin PHP
+        id: plugin
+        continue-on-error: true
+        run: |
+          source scripts/catat.sh build-plugin-php
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            mkdir -p plugin/src/main/jniLibs/$abi
+            cp libs/libphp-$abi.so plugin/src/main/jniLibs/$abi/libphp.so
+          done
+          "$HOME/gradle-$GRADLE/bin/gradle" -p plugin assembleRelease
+          mkdir -p axion_engine/addons/axion_php/bin  # folder kosong tidak ikut Git
+          cp plugin/build/outputs/aar/axion_php-release.aar axion_engine/addons/axion_php/bin/axion_php.aar
+      - name: Cek script dan ekspor APK
+        id: ekspor
+        continue-on-error: true
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          source scripts/catat.sh ekspor-apk
+          # v11: tiap tahap dijalankan walau tahap sebelumnya gagal, supaya SEMUA error terkumpul dalam satu run
+          GAGAL=0
+          "$HOME/godot" --headless --path axion_engine --import || { echo "::error::Godot --import gagal"; GAGAL=1; }
+          "$HOME/godot" --headless --path axion_engine --check-only --script res://scripts/main.gd || { echo "::error::Cek script main.gd gagal"; GAGAL=1; }
+          "$HOME/godot" --headless --path axion_engine --install-android-build-template --export-debug "$PRESET" "$PWD/AXION.apk" || { echo "::error::Ekspor APK gagal"; GAGAL=1; }
+          if [ -f AXION.apk ]; then
+            unzip -l AXION.apk | grep libphp.so || { echo "::error::libphp.so tidak ada di dalam APK"; GAGAL=1; }
+            echo "AXION.apk: $(du -h AXION.apk | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::AXION.apk tidak terbentuk"; GAGAL=1
+          fi
+          exit $GAGAL
+      - uses: actions/upload-artifact@v7
+        if: steps.ekspor.outcome == 'success'
+        with:
+          name: AXION-APK
+          path: AXION.apk
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Simpan log (laporan + berkas mentah)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/simpan-log
+        with:
+          nama: apk
+          judul: apk
+          # langkah continue-on-error tidak mengubah job.status, jadi status dihitung dari hasil langkah
+          status: ${{ contains(join(steps.*.outcome, ','), 'failure') && 'failure' || job.status }}
+      - name: Rekap hasil (job merah bila ada langkah yang gagal)
+        if: ${{ always() && contains(join(steps.*.outcome, ','), 'failure') }}
+        run: |
+          echo "::error::Ada langkah yang gagal (sumber=${{ steps.sumber.outcome }}, libphp=${{ steps.libphp.outcome }}, unduh=${{ steps.unduh.outcome }}, sdk=${{ steps.sdk.outcome }}, plugin=${{ steps.plugin.outcome }}, ekspor=${{ steps.ekspor.outcome }}). Lihat artifact ARSIP-apk-* atau LAPORAN-LOG-LENGKAP."
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # LAPORAN AKHIR (v9): gabungkan semua log jadi SATU laporan yang mudah dibaca.
+  # Selalu jalan (always) walau ada job yang gagal/dilewati/dibatalkan.
+  # Unduh: halaman run -> bagian "Artifacts" -> LAPORAN-LOG-LENGKAP -> buka LAPORAN.html
+  # ---------------------------------------------------------------------------
+  laporan:
+    needs: [apk]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read   # perlu untuk mengambil LOG RESMI GitHub tiap job lewat API
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/laporan-akhir
+        with:
+          judul: "Laporan log: ${{ github.workflow }} (#${{ github.run_number }})"
+          token: ${{ github.token }}
